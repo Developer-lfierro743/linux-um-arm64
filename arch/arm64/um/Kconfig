@@ -14,9 +14,8 @@ config UML_ARM64
 	# os-Linux/registers.c.
 	#
 	# NR_CPUS is only a ceiling: the count that is actually brought up is
-	# the ncpus= boot argument, clamped to it. So one binary serves any
-	# host, and a host that cannot do SMP at all (ptrace userspace) boots
-	# on one CPU rather than refusing to boot.
+	# the ncpus= boot argument, clamped to it. Ptrace userspace is limited to
+	# one CPU; the strict SMP build requires seccomp instead of falling back.
 	select UML_SUBARCH_SUPPORTS_SMP
 	select ARCH_USE_QUEUED_RWLOCKS
 	select ARCH_USE_QUEUED_SPINLOCKS
@@ -82,6 +81,15 @@ config UML_ARM64
 	# working in the size-tuned build someone puts on a phone, which is
 	# precisely where a backtrace is the only debugging tool left.
 	select ARCH_WANT_FRAME_POINTERS
+
+config UML_ARM64_FORCE_SECCOMP
+	bool "Require SECCOMP userspace mode"
+	depends on SMP
+	help
+	  Always use seccomp=on, regardless of the boot command line.
+	  Abort if the host cannot run SECCOMP userspace rather than
+	  falling back to one CPU with ptrace. Use this with a trusted
+	  guest, as with an explicit seccomp=on.
 
 config 64BIT
 	def_bool y

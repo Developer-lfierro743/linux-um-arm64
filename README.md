@@ -11,7 +11,8 @@ Working, and tested rather than asserted:
 |---|---|
 | Boot to userspace | Alpine and Debian 12, 4 KB and 16 KB guest pages |
 | Syscall interception | `PTRACE_SYSEMU`; syscall **cancellation** where the host has none; syscall **substitution** where a seccomp filter rejects a cancelled call |
-| Userspace mode | `SECCOMP` (default fast path) and `ptrace` |
+| Userspace mode | `SECCOMP` (required for SMP); `ptrace` is available in non-strict builds |
+| SMP | ARM64 guests can bring up multiple CPUs in `SECCOMP` mode; `ncpus=` selects the count |
 | Loadable modules | `modprobe`/`rmmod`, out-of-tree driver, firmware loading |
 | Networking | userspace TCP/IP (passt) over the vector `fd` transport — DHCP, DNS, TCP |
 | USB passthrough | a real RTL8811AU dongle from an Android app into the guest over USB/IP, `rtw88_8821au` binds, `wlan0` appears and scans |
@@ -29,8 +30,8 @@ Not working, or not finished:
   follows `PAGE_SHIFT`, under a workload that produced it reliably before.
   Whether the 4 KB build is also clean is untested: the mechanism fixed there
   cannot occur at 4 KB, so if it still appears it has another cause.
-- **No cpuset controller.** `CONFIG_CPUSETS` depends on `SMP` and UML is
-  uniprocessor. `docker info` warns and runs; there is nothing to pin to.
+- **Cgroup cpuset controller.** `CONFIG_CPUSETS` is separate from SMP and
+  is not enabled by the CI SMP profile. Ordinary guest CPU affinity still works.
 - Guest vDSO time (`clock_gettime` without a host syscall) is written but not
   merged: it does not fit a 4 KB page and needs `GENERIC_VDSO_OVERFLOW_PROTECT`,
   without which guest time wraps after tens of minutes.
@@ -107,11 +108,27 @@ defined, so the only difference in that script is the target triple. It links
 static, because Android has no `/lib/ld-linux-aarch64.so.1` and an app may only
 execute from its own native library directory.
 
-Extra config fragments:
+### ARM64 SMP profile
+
+From the kernel tree, build the same profile as the GitHub Actions
+`build-um-arm64-smp` workflow:
 
 ```sh
-EXTRA_CONFIG="config/usb-wifi.config config/docker.config" harness/build-bionic.sh
+cd tools/um-arm64
+NDK=/path/to/android-ndk-r29 \
+  EXTRA_CONFIG="config/smp.config config/page16k.config" \
+  bash harness/build-bionic.sh
 ```
+
+The workflow artifact is `um-arm64-smp-<attempt>`: use its `linux-bionic` and
+`stub_exe_bionic` together. It forces `seccomp=on`, even if a launcher passes
+`seccomp=auto` or `seccomp=off`. If the host cannot run SECCOMP mode, it
+reports the error and stops instead of silently booting with one CPU. Builds
+without `CONFIG_UML_ARM64_FORCE_SECCOMP` retain the debugging/recovery modes.
+**Use trusted guest software only** in SECCOMP mode; it is not a security
+boundary for running untrusted workloads.
+
+Other build fragments include `config/usb-wifi.config` and `config/docker.config`.
 
 ## Run
 
@@ -131,21 +148,41 @@ Useful options added by this series:
 
 | | |
 |---|---|
-| `seccomp=on/auto/off` | userspace mode; `on` is roughly 5× faster per syscall |
+| `seccomp=on/auto/off` | userspace mode in non-strict builds; the SMP profile and Android launcher use `on` |
+| `ncpus=4` | request four guest CPUs, up to the build's `NR_CPUS` limit; without it, UML defaults to one less than the host count, with a minimum of one |
 | `nosysemu` | pretend the host has no `PTRACE_SYSEMU` |
 | `nocancel` | pretend the host rejects a cancelled (`-1`) syscall |
 | `seccomp_spin=<us>` | stub spin budget before parking; `0` restores always-park |
 | `prefault=<bytes>` | anonymous fault-around window; `0` disables |
 | `stub_exe=<path>` | exec the stub from a path instead of a memfd |
 
+SMP can speed up parallel work. AArch64 guest instructions execute directly
+on the CPU, but guest syscalls and faults still cross into UML, and disk and
+network I/O still go through it. That is not full native performance; see
+[performance measurements](tools/um-arm64/doc/80-performance.md).
+
 ## Tests
+
+On an arm64 Linux host, verify the CI bionic kernel without attaching any disk:
+
+```sh
+chmod +x artifacts/linux-bionic artifacts/stub_exe_bionic
+python3 tools/um-arm64/harness/smp-smoke.py artifacts --logs smoke-logs --four-cpus
+```
+
+Use `--four-cpus` only on hosts with at least four available CPUs. The test
+checks the kernel bring-up messages and actually runs a guest thread on each
+requested CPU, including when the launcher omits `seccomp=` or asks for `off`.
+It requires a complete marker line and a clean exit through the guest's
+private management socket, and checks the console through EOF for kernel
+panics, bugs, and warnings.
 
 Everything below is reproducible, and the harness is deliberately stricter than
 the thing it tests.
 
-A gate is a boot that must print a marker string. **The verdict is the marker,
-never the exit status** — `adb shell` returns 0 whatever the remote command did,
-and a truncated log is indistinguishable from a kernel that stopped.
+For the separate `harness/boot.sh` gates below, **the verdict is the marker,
+never the exit status** — the `adb shell` path does not reliably report the
+guest's exit status.
 
 ```sh
 GATE=g3 MARKER=UMARM_BOOT_OK INIT=/gate3-init \

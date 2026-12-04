@@ -880,18 +880,22 @@ void  __init get_host_cpu_features(int (*line_helper_func)(char *line))
 	}
 }
 
-static int seccomp_config __initdata;
+static enum {
+	UML_SECCOMP_OFF,
+	UML_SECCOMP_AUTO,
+	UML_SECCOMP_ON,
+} seccomp_config __initdata;
 
 static int __init uml_seccomp_config(char *line, int *add)
 {
 	*add = 0;
 
 	if (strcmp(line, "off") == 0)
-		seccomp_config = 0;
+		seccomp_config = UML_SECCOMP_OFF;
 	else if (strcmp(line, "auto") == 0)
-		seccomp_config = 1;
+		seccomp_config = UML_SECCOMP_AUTO;
 	else if (strcmp(line, "on") == 0)
-		seccomp_config = 2;
+		seccomp_config = UML_SECCOMP_ON;
 	else
 		fatal("Invalid seccomp option '%s', expected on/auto/off\n",
 		      line);
@@ -917,6 +921,9 @@ __uml_setup("seccomp=", uml_seccomp_config,
 "    prevents it from being interrupted for scheduling purposes.\n"
 "\n"
 "    This is insecure and should only be used with a trusted userspace\n\n"
+#ifdef CONFIG_UML_ARM64_FORCE_SECCOMP
+"    This SMP build requires seccomp=on and cannot fall back to ptrace.\n\n"
+#endif
 );
 
 extern long elf_aux_min_sigstack;
@@ -1019,7 +1026,13 @@ void __init os_early_checks(void)
 	check_close_range();
 	check_stub_cycles();
 
-	if (seccomp_config) {
+	/* Apply the build policy after parsing all boot arguments. */
+	if (IS_ENABLED(CONFIG_UML_ARM64_FORCE_SECCOMP)) {
+		seccomp_config = UML_SECCOMP_ON;
+		os_info("SMP build requires seccomp=on; no ptrace fallback\n");
+	}
+
+	if (seccomp_config != UML_SECCOMP_OFF) {
 		if (init_seccomp()) {
 			using_seccomp = 1;
 			/*
@@ -1034,7 +1047,7 @@ void __init os_early_checks(void)
 			return;
 		}
 
-		if (seccomp_config == 2)
+		if (seccomp_config == UML_SECCOMP_ON)
 			fatal("SECCOMP userspace requested but not functional!\n");
 	}
 

@@ -1,11 +1,11 @@
 name: build-um-arm64-smp
 
-# No untrusted event input is interpolated into run steps; refs and paths are static.
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [um-arm64]
   push:
-    branches:
-      - smp-build
+    branches: [um-arm64, smp-build]
 
 permissions:
   contents: read
@@ -14,71 +14,105 @@ concurrency:
   group: um-arm64-smp-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  O: ${{ github.workspace }}/build/smp
-  ART: ${{ github.workspace }}/build/artifacts
-
 jobs:
   build:
     name: Build SMP arm64 bionic kernel
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.bundle.outputs.artifact-id }}
+    env:
+      O: ${{ github.workspace }}/build/smp
+      ART: ${{ github.workspace }}/build/artifacts
     steps:
-      - name: Check out fork branch
-        uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 1
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+          persist-credentials: false
 
       - name: Set up Android NDK r29
-        uses: android-actions/setup-ndk@v3
+        id: ndk
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
         with:
-          ndk-version: 29.0.14023854
+          ndk-version: r29
 
       - name: Build bionic UML kernel with SMP
         working-directory: tools/um-arm64
         env:
           EXTRA_CONFIG: config/smp.config config/page16k.config
-        run: |
-          set -euo pipefail
-          test -n "${ANDROID_NDK_HOME:-}"
-          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
-          NDK="$ANDROID_NDK_HOME" ./harness/build-bionic.sh
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: bash harness/build-bionic.sh
 
-      - name: Verify SMP bionic config
+      - name: Verify and stage the SMP build
         run: |
           set -euo pipefail
-          cfg="$O/.config"
-          grep -E '^(CONFIG_SMP|CONFIG_NR_CPUS|CONFIG_PAGE_SIZE_16KB|CONFIG_STATIC_LINK|CONFIG_UML_NET_VECTOR)=' "$cfg"
-          grep -q '^CONFIG_SMP=y$' "$cfg"
-          grep -q '^CONFIG_NR_CPUS=16$' "$cfg"
-          grep -q '^CONFIG_PAGE_SIZE_16KB=y$' "$cfg"
-          grep -q '^CONFIG_STATIC_LINK=y$' "$cfg"
-
-      - name: Show artifacts
-        run: |
-          set -euo pipefail
-          file "$ART/linux-bionic" "$ART/stub_exe_bionic"
-          ls -lh "$ART" "$O/.config"
+          for option in SMP=y NR_CPUS=16 UML_ARM64_FORCE_SECCOMP=y PAGE_SIZE_16KB=y STATIC_LINK=y MCONSOLE=y; do
+            grep -Fx "CONFIG_$option" "$O/.config"
+          done
+          cp "$O/.config" "$ART/um-arm64-smp.config"
+          cd "$ART"
+          file linux-bionic stub_exe_bionic
+          sha256sum linux-bionic stub_exe_bionic um-arm64-smp.config > SHA256SUMS
 
       - name: Upload build log on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: build-log
+          name: build-log-${{ github.run_attempt }}
           path: build/artifacts/build-bionic-*.log
           if-no-files-found: ignore
 
-      - name: Upload SMP kernel
-        uses: actions/upload-artifact@v4
+      - name: Upload SMP kernel and stub
+        id: bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: um-arm64-smp
+          name: um-arm64-smp-${{ github.run_attempt }}
           path: |
             build/artifacts/linux-bionic
             build/artifacts/stub_exe_bionic
-            build/smp/.config
+            build/artifacts/um-arm64-smp.config
+            build/artifacts/SHA256SUMS
           if-no-files-found: error
+          retention-days: 30
+
+  smoke:
+    name: Boot and exercise SMP on arm64
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Test the smoke harness
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tools/um-arm64/harness/test_smp_smoke.py -v
+
+      - name: Require a build artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: |
+          if [ -z "$ARTIFACT_ID" ]; then
+            echo "::error::Build did not provide an artifact ID"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: artifacts
+
+      - name: Verify artifact and boot diskless guest
+        run: |
+          set -euo pipefail
+          (cd artifacts && sha256sum -c SHA256SUMS)
+          chmod +x artifacts/linux-bionic artifacts/stub_exe_bionic
+          python3 tools/um-arm64/harness/smp-smoke.py artifacts --logs smoke-logs --four-cpus
+
+      - name: Upload console logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: um-arm64-smp-boot-logs-${{ github.run_attempt }}
+          path: smoke-logs/
+          if-no-files-found: ignore
           retention-days: 30
