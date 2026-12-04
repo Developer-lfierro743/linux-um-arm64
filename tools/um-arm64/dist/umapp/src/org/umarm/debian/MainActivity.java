@@ -77,7 +77,6 @@ public class MainActivity extends Activity {
     private ScrollView scroll;
     private EditText input;
     private EditText memField;
-    private CheckBox seccompBox;
     private CheckBox netBox;
     private CheckBox usbBox;
     private Button startStop;
@@ -110,11 +109,6 @@ public class MainActivity extends Activity {
         memField.setText("512");
         memField.setWidth(200);
         settings.addView(memField);
-
-        seccompBox = new CheckBox(this);
-        seccompBox.setText("seccomp");
-        seccompBox.setChecked(true);
-        settings.addView(seccompBox);
 
         netBox = new CheckBox(this);
         netBox.setText("net");
@@ -721,7 +715,8 @@ public class MainActivity extends Activity {
             /* The whole reason this app can work at all: exec the stub from
              * the APK's library directory rather than from a memfd. */
             cmd.add("stub_exe=" + stub.getAbsolutePath());
-            cmd.add("seccomp=" + (seccompBox.isChecked() ? "auto" : "off"));
+            // Ptrace userspace cannot run multiple guest CPUs.
+            cmd.add("seccomp=on");
             if (rootfs != null && rootfs.exists()) {
                 cmd.add("ubd0=" + rootfs.getAbsolutePath());
                 cmd.add("root=/dev/ubda");
