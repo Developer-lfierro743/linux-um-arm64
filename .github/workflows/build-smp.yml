@@ -1,0 +1,84 @@
+name: build-um-arm64-smp
+
+# No untrusted event input is interpolated into run steps; refs and paths are static.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - smp-build
+
+permissions:
+  contents: read
+
+concurrency:
+  group: um-arm64-smp-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  O: ${{ github.workspace }}/build/smp
+  ART: ${{ github.workspace }}/build/artifacts
+
+jobs:
+  build:
+    name: Build SMP arm64 bionic kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out fork branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Android NDK r29
+        uses: android-actions/setup-ndk@v3
+        with:
+          ndk-version: 29.0.14023854
+
+      - name: Build bionic UML kernel with SMP
+        working-directory: tools/um-arm64
+        env:
+          EXTRA_CONFIG: config/smp.config config/page16k.config
+        run: |
+          set -euo pipefail
+          test -n "${ANDROID_NDK_HOME:-}"
+          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          NDK="$ANDROID_NDK_HOME" ./harness/build-bionic.sh
+
+      - name: Verify SMP bionic config
+        run: |
+          set -euo pipefail
+          cfg="$O/.config"
+          grep -E '^(CONFIG_SMP|CONFIG_NR_CPUS|CONFIG_PAGE_SIZE_16KB|CONFIG_STATIC_LINK|CONFIG_UML_NET_VECTOR)=' "$cfg"
+          grep -q '^CONFIG_SMP=y$' "$cfg"
+          grep -q '^CONFIG_NR_CPUS=16$' "$cfg"
+          grep -q '^CONFIG_PAGE_SIZE_16KB=y$' "$cfg"
+          grep -q '^CONFIG_STATIC_LINK=y$' "$cfg"
+
+      - name: Show artifacts
+        run: |
+          set -euo pipefail
+          file "$ART/linux-bionic" "$ART/stub_exe_bionic"
+          ls -lh "$ART" "$O/.config"
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build/artifacts/build-bionic-*.log
+          if-no-files-found: ignore
+
+      - name: Upload SMP kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: um-arm64-smp
+          path: |
+            build/artifacts/linux-bionic
+            build/artifacts/stub_exe_bionic
+            build/smp/.config
+          if-no-files-found: error
+          retention-days: 30
