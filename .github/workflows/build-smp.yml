@@ -30,23 +30,21 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Set up Android NDK r29
-        uses: android-actions/setup-ndk@v3
+        id: ndk
+        uses: nttld/setup-ndk@v1
         with:
-          ndk-version: 29.0.14023854
+          ndk-version: r29c
 
       - name: Build bionic UML kernel with SMP
         working-directory: tools/um-arm64
         env:
           EXTRA_CONFIG: config/smp.config config/page16k.config
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
-          test -n "${ANDROID_NDK_HOME:-}"
-          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
-          NDK="$ANDROID_NDK_HOME" ./harness/build-bionic.sh
+          test -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          ./harness/build-bionic.sh
 
       - name: Verify SMP bionic config
         run: |
