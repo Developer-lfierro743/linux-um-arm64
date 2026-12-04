@@ -62,6 +62,11 @@ jobs:
           file "$ART/linux-bionic" "$ART/stub_exe_bionic"
           ls -lh "$ART" "$O/.config"
 
+      - name: Stage SMP config
+        run: |
+          set -euo pipefail
+          cp "$O/.config" "$ART/um-arm64-smp.config"
+
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -77,6 +82,7 @@ jobs:
           path: |
             build/artifacts/linux-bionic
             build/artifacts/stub_exe_bionic
+            build/artifacts/um-arm64-smp.config
             build/smp/.config
           if-no-files-found: error
           retention-days: 30
