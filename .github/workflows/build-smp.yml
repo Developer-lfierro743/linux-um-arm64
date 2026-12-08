@@ -1,41 +1,35 @@
-name: build-um-arm64-smp
+name: build-um-arm64-smp-debug
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [um-arm64]
-  push:
-    branches: [um-arm64, smp-build]
 
 permissions:
   contents: read
 
 concurrency:
-  group: um-arm64-smp-${{ github.ref }}
+  group: um-arm64-smp-debug-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build ASL SMP arm64 bionic kernel
+    name: Build ASL SMP diagnostic kernel
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     outputs:
       artifact-id: ${{ steps.bundle.outputs.artifact-id }}
     env:
-      O: ${{ github.workspace }}/build/smp
+      O: ${{ github.workspace }}/build/smp-debug
       ART: ${{ github.workspace }}/build/artifacts
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-
       - name: Set up Android NDK r29
         id: ndk
-        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779
         with:
           ndk-version: r29
-
-      - name: Generate ASL configuration fragment
+      - name: Generate ASL and debug fragments
         working-directory: tools/um-arm64
         run: |
           set -euo pipefail
@@ -73,15 +67,35 @@ jobs:
           CONFIG_SECCOMP=y
           CONFIG_SECCOMP_FILTER=y
           CONFIG
-
-      - name: Build bionic UML kernel with SMP and container support
+          cat > config/smp-debug-ci.config <<'CONFIG'
+          CONFIG_DEBUG_KERNEL=y
+          CONFIG_DEBUG_INFO=y
+          CONFIG_DEBUG_INFO_DWARF4=y
+          CONFIG_KALLSYMS=y
+          CONFIG_KALLSYMS_ALL=y
+          CONFIG_STACKTRACE=y
+          CONFIG_LOCKDEP=y
+          CONFIG_PROVE_LOCKING=y
+          CONFIG_DEBUG_SPINLOCK=y
+          CONFIG_DEBUG_MUTEXES=y
+          CONFIG_DEBUG_ATOMIC_SLEEP=y
+          CONFIG_RCU_TRACE=y
+          CONFIG_PROVE_RCU=y
+          CONFIG_RCU_CPU_STALL_TIMEOUT=21
+          CONFIG_DETECT_HUNG_TASK=y
+          CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=60
+          CONFIG_SCHED_DEBUG=y
+          CONFIG_SCHEDSTATS=y
+          CONFIG_MAGIC_SYSRQ=y
+          CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1ff
+          CONFIG
+      - name: Build bionic UML diagnostic kernel
         working-directory: tools/um-arm64
         env:
-          EXTRA_CONFIG: config/docker.config config/asl-ci.config config/smp.config config/page16k.config
+          EXTRA_CONFIG: config/docker.config config/asl-ci.config config/smp.config config/page16k.config config/smp-debug-ci.config
           NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: bash harness/build-bionic.sh
-
-      - name: Verify and stage the SMP build
+      - name: Verify and stage diagnostic build
         run: |
           set -euo pipefail
           required=(
@@ -95,6 +109,7 @@ jobs:
             BRIDGE_NETFILTER=y NETFILTER=y NETFILTER_ADVANCED=y
             NETFILTER_XTABLES=y NETFILTER_XT_MATCH_COMMENT=y
             NF_TABLES=y NFT_COMPAT=y UML_NET_VECTOR=y BLK_DEV_UBD=y
+            DEBUG_KERNEL=y KALLSYMS=y MAGIC_SYSRQ=y
           )
           failed=0
           for option in "${required[@]}"; do
@@ -105,78 +120,97 @@ jobs:
               failed=1
             fi
           done
-          if [ "$failed" -ne 0 ]; then
-            exit 1
-          fi
-          cp "$O/.config" "$ART/um-arm64-smp.config"
+          test "$failed" -eq 0
+          optional=(DEBUG_INFO_DWARF4=y KALLSYMS_ALL=y STACKTRACE=y
+            LOCKDEP=y PROVE_LOCKING=y DEBUG_SPINLOCK=y DEBUG_MUTEXES=y
+            DEBUG_ATOMIC_SLEEP=y RCU_TRACE=y PROVE_RCU=y
+            RCU_CPU_STALL_TIMEOUT=21 DETECT_HUNG_TASK=y SCHED_DEBUG=y
+            SCHEDSTATS=y MAGIC_SYSRQ_DEFAULT_ENABLE=0x1ff)
+          for option in "${optional[@]}"; do
+            if grep -Fxq "CONFIG_$option" "$O/.config"; then
+              echo "PASS: CONFIG_$option"
+            else
+              echo "::warning::Unavailable or changed CONFIG_$option"
+            fi
+          done
+          cp "$O/.config" "$ART/um-arm64-smp-debug.config"
+          git rev-parse HEAD > "$ART/GIT_COMMIT"
           cd "$ART"
           file linux-bionic stub_exe_bionic
-          sha256sum linux-bionic stub_exe_bionic um-arm64-smp.config > SHA256SUMS
-
-      - name: Upload build log on failure
-        if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+          sha256sum linux-bionic stub_exe_bionic um-arm64-smp-debug.config GIT_COMMIT > SHA256SUMS
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: build-log-${{ github.run_attempt }}
+          name: smp-debug-build-logs-${{ github.run_attempt }}
           path: |
             build/artifacts/build-bionic-*.log
-            build/smp/.config
+            build/smp-debug/.config
             tools/um-arm64/config/asl-ci.config
+            tools/um-arm64/config/smp-debug-ci.config
           include-hidden-files: true
           if-no-files-found: ignore
-
-      - name: Upload SMP kernel and stub
+          retention-days: 30
+      - name: Upload SMP diagnostic kernel
         id: bundle
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: um-arm64-smp-${{ github.run_attempt }}
+          name: um-arm64-smp-debug-${{ github.run_attempt }}
           path: |
             build/artifacts/linux-bionic
             build/artifacts/stub_exe_bionic
-            build/artifacts/um-arm64-smp.config
+            build/artifacts/um-arm64-smp-debug.config
+            build/artifacts/GIT_COMMIT
             build/artifacts/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
-
   smoke:
-    name: Boot and exercise SMP on arm64
+    name: Boot and exercise SMP diagnostic kernel
     needs: build
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 8
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-
       - name: Test the smoke harness
         run: PYTHONDONTWRITEBYTECODE=1 python3 tools/um-arm64/harness/test_smp_smoke.py -v
-
       - name: Require a build artifact ID
         env:
           ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
-        run: |
-          if [ -z "$ARTIFACT_ID" ]; then
-            echo "::error::Build did not provide an artifact ID"
-            exit 1
-          fi
-
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        run: test -n "$ARTIFACT_ID"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: artifacts
-
       - name: Verify artifact and boot diskless guest
         run: |
           set -euo pipefail
           (cd artifacts && sha256sum -c SHA256SUMS)
           chmod +x artifacts/linux-bionic artifacts/stub_exe_bionic
-          python3 tools/um-arm64/harness/smp-smoke.py artifacts --logs smoke-logs --four-cpus
-
+          # Preserve the original config filename expected by existing tooling.
+          cp artifacts/um-arm64-smp-debug.config artifacts/um-arm64-smp.config
+          for attempt in 1 2 3; do
+            mkdir -p "smoke-logs/run-$attempt"
+            python3 tools/um-arm64/harness/smp-smoke.py artifacts --logs "smoke-logs/run-$attempt" --four-cpus
+          done
+      - name: Detect kernel failures
+        if: always()
+        run: |
+          set -euo pipefail
+          test -d smoke-logs
+          if grep -RniE 'rcu:.*(detected stall|self-detected stall)|Kernel panic|possible circular locking|BUG: sleeping function|BUG: spinlock|watchdog: BUG|blocked for more than|WARNING: suspicious RCU usage' smoke-logs; then
+            echo '::error::Kernel stability failure detected'
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 1
+          fi
       - name: Upload console logs
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: um-arm64-smp-boot-logs-${{ github.run_attempt }}
+          name: um-arm64-smp-debug-boot-logs-${{ github.run_attempt }}
           path: smoke-logs/
           if-no-files-found: ignore
           retention-days: 30
