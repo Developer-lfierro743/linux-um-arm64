@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build SMP arm64 bionic kernel
+    name: Build ASL SMP arm64 bionic kernel
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       artifact-id: ${{ steps.bundle.outputs.artifact-id }}
     env:
@@ -35,19 +35,79 @@ jobs:
         with:
           ndk-version: r29
 
-      - name: Build bionic UML kernel with SMP
+      - name: Generate ASL configuration fragment
+        working-directory: tools/um-arm64
+        run: |
+          set -euo pipefail
+          test -f config/docker.config
+          cat > config/asl-ci.config <<'CONFIG'
+          CONFIG_HOSTFS=y
+          CONFIG_IKCONFIG=y
+          CONFIG_IKCONFIG_PROC=y
+          CONFIG_CGROUPS=y
+          CONFIG_MEMCG=y
+          CONFIG_CGROUP_PIDS=y
+          CONFIG_CPUSETS=y
+          CONFIG_CGROUP_SCHED=y
+          CONFIG_BLK_CGROUP=y
+          CONFIG_NAMESPACES=y
+          CONFIG_USER_NS=y
+          CONFIG_PID_NS=y
+          CONFIG_NET_NS=y
+          CONFIG_IPC_NS=y
+          CONFIG_UTS_NS=y
+          CONFIG_OVERLAY_FS=y
+          CONFIG_EXT4_FS=y
+          CONFIG_VETH=y
+          CONFIG_BRIDGE=y
+          CONFIG_INET=y
+          CONFIG_NETFILTER=y
+          CONFIG_NETFILTER_ADVANCED=y
+          CONFIG_BRIDGE_NETFILTER=y
+          CONFIG_NETFILTER_XTABLES=y
+          CONFIG_NETFILTER_XT_MATCH_COMMENT=y
+          CONFIG_NF_TABLES=y
+          CONFIG_NFT_COMPAT=y
+          CONFIG_UML_NET_VECTOR=y
+          CONFIG_BLK_DEV_UBD=y
+          CONFIG_SECCOMP=y
+          CONFIG_SECCOMP_FILTER=y
+          CONFIG
+
+      - name: Build bionic UML kernel with SMP and container support
         working-directory: tools/um-arm64
         env:
-          EXTRA_CONFIG: config/smp.config config/page16k.config
+          EXTRA_CONFIG: config/docker.config config/asl-ci.config config/smp.config config/page16k.config
           NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: bash harness/build-bionic.sh
 
       - name: Verify and stage the SMP build
         run: |
           set -euo pipefail
-          for option in SMP=y NR_CPUS=16 UML_ARM64_FORCE_SECCOMP=y PAGE_SIZE_16KB=y STATIC_LINK=y MCONSOLE=y; do
-            grep -Fx "CONFIG_$option" "$O/.config"
+          required=(
+            SMP=y NR_CPUS=16 UML_ARM64_FORCE_SECCOMP=y
+            PAGE_SIZE_16KB=y STATIC_LINK=y MCONSOLE=y
+            SECCOMP=y SECCOMP_FILTER=y HOSTFS=y
+            IKCONFIG=y IKCONFIG_PROC=y CGROUPS=y MEMCG=y
+            CGROUP_PIDS=y CPUSETS=y CGROUP_SCHED=y BLK_CGROUP=y
+            NAMESPACES=y USER_NS=y PID_NS=y NET_NS=y IPC_NS=y UTS_NS=y
+            OVERLAY_FS=y EXT4_FS=y VETH=y BRIDGE=y INET=y
+            BRIDGE_NETFILTER=y NETFILTER=y NETFILTER_ADVANCED=y
+            NETFILTER_XTABLES=y NETFILTER_XT_MATCH_COMMENT=y
+            NF_TABLES=y NFT_COMPAT=y UML_NET_VECTOR=y BLK_DEV_UBD=y
+          )
+          failed=0
+          for option in "${required[@]}"; do
+            if grep -Fxq "CONFIG_$option" "$O/.config"; then
+              echo "PASS: CONFIG_$option"
+            else
+              echo "::error::Missing CONFIG_$option"
+              failed=1
+            fi
           done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
           cp "$O/.config" "$ART/um-arm64-smp.config"
           cd "$ART"
           file linux-bionic stub_exe_bionic
@@ -58,7 +118,11 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: build-log-${{ github.run_attempt }}
-          path: build/artifacts/build-bionic-*.log
+          path: |
+            build/artifacts/build-bionic-*.log
+            build/smp/.config
+            tools/um-arm64/config/asl-ci.config
+          include-hidden-files: true
           if-no-files-found: ignore
 
       - name: Upload SMP kernel and stub
