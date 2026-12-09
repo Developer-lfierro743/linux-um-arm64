@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Boot a single-core HostFS RC1 bionic artifact on Linux/arm64 without attaching a guest disk."""
+"""Boot a single-core HostFS RC2 bionic artifact on Linux/arm64 without attaching a guest disk."""
 import argparse
 import os
 from pathlib import Path
@@ -32,7 +32,7 @@ def build_initrd(work):
     cc = os.environ.get("CC") or "cc"
     subprocess.run([cc, "-Wall", "-Wextra", "-Werror", "-O2", "-static",
                     "-pthread", "-Wl,-z,max-page-size=16384", "-o", "init",
-                    HARN / "probe/smpsmoke.c"], check=True, cwd=work)
+                    HARN / "probe/hostfssmoke.c"], check=True, cwd=work)
     subprocess.run([cc, "-O2", "-o", "gen_init_cpio",
                     HARN.parents[2] / "usr/gen_init_cpio.c"], check=True, cwd=work)
     (work / "files").write_text("dir /dev 0755 0 0\n"
@@ -78,7 +78,9 @@ def boot(kernel, stub, initrd, work, ncpus, mode, *, timeout: float = 30) -> Boo
                         child.wait(timeout=max(0, deadline - time.monotonic()))
                         break
                     log.extend(chunk)
-                    if not halt_sent and error is None and MARKER_LINE.search(log):
+                    if (not halt_sent and error is None
+                            and MARKER_LINE.search(log)
+                            and b"ASL_HOSTFS_SMOKE_OK\n" in log):
                         try:
                             # This socket belongs to this boot's private HOME only.
                             mconsole.setblocking(False)
@@ -118,7 +120,8 @@ def boot(kernel, stub, initrd, work, ncpus, mode, *, timeout: float = 30) -> Boo
 def passed(result: BootResult, cpus: int) -> bool:
     lines = result.log.splitlines()
     return (result.status == 0 and result.error is None
-            and b"Userspace mode: SECCOMP" in lines 
+            and b"Userspace mode: SECCOMP" in lines
+            and b"ASL_HOSTFS_SMOKE_OK" in lines 
             and any(m[1] == str(cpus).encode() for m in MARKER_LINE.finditer(result.log))
             and not re.search(rb"Kernel panic|\bBUG:|\bWARNING:", result.log))
 
@@ -144,11 +147,20 @@ def main():
     with tempfile.TemporaryDirectory(prefix="uml-hostfs-") as scratch:
         work = Path(scratch)
         initrd = build_initrd(work)
+        export = work / "export"
+        export.mkdir(mode=0o700)
+        sample = export / "test.txt"
+        expected = b"ASL HostFS CI test\n"
+        sample.write_bytes(expected)
         for name, cpus, mode in cases:
-            result = boot(kernel, stub, initrd, work / name, cpus, mode)
+            result = boot(kernel, stub, initrd, work / name, cpus,
+                          [*mode, f"hostfs={export}"])
             logfile = args.logs / f"{name}.log"
             logfile.write_bytes(result.log)
-            ok = passed(result, cpus)
+            ok = (passed(result, cpus)
+                  and sample.is_file()
+                  and sample.read_bytes() == expected
+                  and set(export.iterdir()) == {sample})
             print(f"{name}: {'PASS' if ok else 'FAIL'} (SECCOMP, {cpus} CPUs expected)")
             if not ok:
                 failed = True
