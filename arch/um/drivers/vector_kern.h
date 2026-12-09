@@ -45,6 +45,7 @@ struct vector_queue {
 	struct net_device *dev;
 	spinlock_t head_lock;
 	spinlock_t tail_lock;
+	spinlock_t bql_lock;
 	atomic_t queue_depth;
 	int head, tail, max_depth, max_iov_frags;
 	short options;
@@ -82,8 +83,7 @@ struct vector_private {
 
 	struct timer_list tl;
 
-	/* Scheduled "remove device" work */
-	struct work_struct reset_tx;
+	/* Host transport file descriptors */
 	struct vector_fds *fds;
 
 	struct vector_queue *rx_queue;

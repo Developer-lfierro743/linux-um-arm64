@@ -339,7 +339,6 @@ static int vector_enqueue(struct vector_queue *qi, struct sk_buff *skb)
 
 	if (queue_depth < qi->max_depth) {
 
-		*(qi->skbuff_vector + qi->tail) = skb;
 		mmsg_vector += qi->tail;
 		iov_count = prep_msg(
 			vp,
@@ -348,6 +347,7 @@ static int vector_enqueue(struct vector_queue *qi, struct sk_buff *skb)
 		);
 		if (iov_count < 1)
 			goto drop;
+		*(qi->skbuff_vector + qi->tail) = skb;
 		mmsg_vector->msg_hdr.msg_iovlen = iov_count;
 		mmsg_vector->msg_hdr.msg_name = vp->fds->remote_addr;
 		mmsg_vector->msg_hdr.msg_namelen = vp->fds->remote_addr_size;
@@ -362,7 +362,9 @@ drop:
 	if (skb != NULL) {
 		packet_len = skb->len;
 		dev_consume_skb_any(skb);
+		spin_lock(&qi->bql_lock);
 		netdev_completed_queue(qi->dev, 1, packet_len);
+		spin_unlock(&qi->bql_lock);
 	}
 	spin_unlock(&qi->tail_lock);
 	return queue_depth;
@@ -385,7 +387,9 @@ static int consume_vector_skbs(struct vector_queue *qi, int count)
 	}
 	qi->dev->stats.tx_bytes += bytes_compl;
 	qi->dev->stats.tx_packets += count;
+	spin_lock(&qi->bql_lock);
 	netdev_completed_queue(qi->dev, count, bytes_compl);
+	spin_unlock(&qi->bql_lock);
 	return vector_advancehead(qi, count);
 }
 
@@ -418,7 +422,7 @@ static int vector_send(struct vector_queue *qi)
 					 vp->fds->tx_fd,
 					 send_from,
 					 send_len,
-					 0
+					 MSG_DONTWAIT
 				);
 				vp->in_write_poll =
 					(result != send_len);
@@ -570,6 +574,7 @@ static struct vector_queue *create_queue(
 	}
 	spin_lock_init(&result->head_lock);
 	spin_lock_init(&result->tail_lock);
+	spin_lock_init(&result->bql_lock);
 	atomic_set(&result->queue_depth, 0);
 	result->head = 0;
 	result->tail = 0;
@@ -1177,19 +1182,11 @@ static int vector_poll(struct napi_struct *napi, int budget)
 
 	if (tx_enqueued || err > 0)
 		napi_schedule(napi);
-	if (work_done <= budget)
+	if (budget && work_done < budget)
 		napi_complete_done(napi, work_done);
 	return work_done;
 }
 
-static void vector_reset_tx(struct work_struct *work)
-{
-	struct vector_private *vp =
-		container_of(work, struct vector_private, reset_tx);
-	netdev_reset_queue(vp->dev);
-	netif_start_queue(vp->dev);
-	netif_wake_queue(vp->dev);
-}
 
 static int vector_net_open(struct net_device *dev)
 {
@@ -1318,7 +1315,8 @@ static void vector_net_tx_timeout(struct net_device *dev, unsigned int txqueue)
 
 	vp->estats.tx_timeout_count++;
 	netif_trans_update(dev);
-	schedule_work(&vp->reset_tx);
+	if (netif_running(dev) && !READ_ONCE(vp->in_error))
+		napi_schedule(&vp->napi);
 }
 
 static netdev_features_t vector_fix_features(struct net_device *dev,
@@ -1635,7 +1633,6 @@ static void vector_eth_configure(
 	vp->req_size	= get_req_size(def);
 
 	dev->features = dev->hw_features = (NETIF_F_SG | NETIF_F_FRAGLIST);
-	INIT_WORK(&vp->reset_tx, vector_reset_tx);
 
 	timer_setup(&vp->tl, vector_timer_expire, 0);
 
