@@ -344,12 +344,37 @@ static const struct file_operations hostfs_file_fops = {
 	.fsync		= hostfs_fsync,
 };
 
+static int hostfs_dir_open(struct inode *ino, struct file *file)
+{
+    char *name;
+    void *dir;
+    int error;
+
+    if (file->f_mode & FMODE_WRITE)
+        return -EROFS;
+
+    if (!S_ISDIR(ino->i_mode))
+        return -ENOTDIR;
+
+    name = dentry_name(file_dentry(file));
+    if (!name)
+        return -ENOMEM;
+
+    dir = open_dir(name, &error);
+    __putname(name);
+
+    if (!dir)
+        return -error;
+
+    close_dir(dir);
+    return 0;
+}
+
 static const struct file_operations hostfs_dir_fops = {
 	.llseek		= generic_file_llseek,
 	.iterate_shared	= hostfs_readdir,
 	.read		= generic_read_dir,
-	.open		= hostfs_open,
-	.fsync		= hostfs_fsync,
+	.open		= hostfs_dir_open,
 };
 
 static int hostfs_writepages(struct address_space *mapping,
