@@ -37,6 +37,9 @@ struct hostfs_stat {
 	} rdev, dev;
 };
 
+extern int hostfs_init_export(const char *root);
+extern void hostfs_close_export(void);
+
 extern int stat_file(const char *path, struct hostfs_stat *p, int fd);
 extern int access_file(char *path, int r, int w, int x);
 extern int open_file(char *path, int r, int w, int append);

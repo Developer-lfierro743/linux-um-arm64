@@ -56,40 +56,35 @@ static const struct inode_operations hostfs_link_iops;
 #ifndef MODULE
 static int __init hostfs_args(char *options, int *add)
 {
-	char *ptr;
+	static bool seen;
+	static bool invalid;
 
 	*add = 0;
-	ptr = strchr(options, ',');
-	if (ptr != NULL)
-		*ptr++ = '\0';
-	if (*options != '\0')
-		root_ino = options;
 
-	options = ptr;
-	while (options) {
-		ptr = strchr(options, ',');
-		if (ptr != NULL)
-			*ptr++ = '\0';
-		if (*options != '\0') {
-			if (!strcmp(options, "append"))
-				append = 1;
-			else printf("hostfs_args - unsupported option - %s\n",
-				    options);
-		}
-		options = ptr;
+	if (seen || invalid || !options ||
+	    options[0] != '/' ||
+	    options[1] == 0 ||
+	    strchr(options, ',')) {
+		invalid = true;
+		root_ino = "";
+		printk(KERN_WARNING
+		       "ASL HostFS: invalid export configuration\n");
+		return 0;
 	}
+
+	seen = true;
+	root_ino = options;
+
 	return 0;
 }
 
 __uml_setup("hostfs=", hostfs_args,
-"hostfs=<root dir>,<flags>,...\n"
-"    This is used to set hostfs parameters.  The root directory argument\n"
-"    is used to confine all hostfs mounts to within the specified directory\n"
-"    tree on the host.  If this isn't specified, then a user inside UML can\n"
-"    mount anything on the host that's accessible to the user that's running\n"
-"    it.\n"
-"    The only flag currently supported is 'append', which specifies that all\n"
-"    files opened by hostfs will be opened in append mode.\n\n"
+"hostfs=<absolute export directory>\n"
+"    ASL Secure HostFS RC1: read-only storage export.\n"
+"    Only direct regular files are accessible.\n"
+"    Symlinks, nested directories and special files are denied.\n"
+"    No optional flags or repeated export arguments are allowed.\n"
+"    Without a valid export, HostFS is unavailable.\n\n"
 );
 #endif
 
@@ -136,47 +131,6 @@ static char *inode_name(struct inode *ino)
 	return name;
 }
 
-static char *follow_link(char *link)
-{
-	char *name, *resolved, *end;
-	int n;
-
-	name = kmalloc(PATH_MAX, GFP_KERNEL);
-	if (!name) {
-		n = -ENOMEM;
-		goto out_free;
-	}
-
-	n = hostfs_do_readlink(link, name, PATH_MAX);
-	if (n < 0)
-		goto out_free;
-	else if (n == PATH_MAX) {
-		n = -E2BIG;
-		goto out_free;
-	}
-
-	if (*name == '/')
-		return name;
-
-	end = strrchr(link, '/');
-	if (end == NULL)
-		return name;
-
-	*(end + 1) = '\0';
-
-	resolved = kasprintf(GFP_KERNEL, "%s%s", link, name);
-	if (resolved == NULL) {
-		n = -ENOMEM;
-		goto out_free;
-	}
-
-	kfree(name);
-	return resolved;
-
- out_free:
-	kfree(name);
-	return ERR_PTR(n);
-}
 
 static int hostfs_statfs(struct dentry *dentry, struct kstatfs *sf)
 {
@@ -934,6 +888,7 @@ static int hostfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_blocksize = 1024;
 	sb->s_blocksize_bits = 10;
 	sb->s_magic = HOSTFS_SUPER_MAGIC;
+	sb->s_flags |= SB_RDONLY;
 	sb->s_op = &hostfs_sbops;
 	sb->s_d_flags = DCACHE_DONTCACHE;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
@@ -945,18 +900,9 @@ static int hostfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (IS_ERR(root_inode))
 		return PTR_ERR(root_inode);
 
-	if (S_ISLNK(root_inode->i_mode)) {
-		char *name;
-
+	if (!S_ISDIR(root_inode->i_mode)) {
 		iput(root_inode);
-		name = follow_link(fsi->host_root_path);
-		if (IS_ERR(name))
-			return PTR_ERR(name);
-
-		root_inode = hostfs_iget(sb, name);
-		kfree(name);
-		if (IS_ERR(root_inode))
-			return PTR_ERR(root_inode);
+		return -EPERM;
 	}
 
 	sb->s_root = d_make_root(root_inode);
@@ -975,11 +921,10 @@ static const struct fs_parameter_spec hostfs_param_specs[] = {
 	{}
 };
 
-static int hostfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
+static int hostfs_parse_param(struct fs_context *fc,
+                              struct fs_parameter *param)
 {
-	struct hostfs_fs_info *fsi = fc->s_fs_info;
 	struct fs_parse_result result;
-	char *host_root, *tmp_root;
 	int opt;
 
 	opt = fs_parse(fc, hostfs_param_specs, param, &result);
@@ -988,35 +933,24 @@ static int hostfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 
 	switch (opt) {
 	case Opt_hostfs:
-		host_root = param->string;
-		if (!*host_root)
-			break;
-		tmp_root = kasprintf(GFP_KERNEL, "%s%s",
-				     fsi->host_root_path, host_root);
-		if (!tmp_root)
-			return -ENOMEM;
-		kfree(fsi->host_root_path);
-		fsi->host_root_path = tmp_root;
+		if (param->string && *param->string)
+			return -EPERM;
 		break;
+	default:
+		return -EINVAL;
 	}
 
 	return 0;
 }
 
-static int hostfs_parse_monolithic(struct fs_context *fc, void *data)
+static int hostfs_parse_monolithic(struct fs_context *fc,
+                                    void *data)
 {
-	struct hostfs_fs_info *fsi = fc->s_fs_info;
-	char *tmp_root, *host_root = (char *)data;
+	const char *host_root = data;
 
-	/* NULL is printed as '(null)' by printf(): avoid that. */
-	if (host_root == NULL)
-		return 0;
+	if (host_root && *host_root)
+		return -EPERM;
 
-	tmp_root = kasprintf(GFP_KERNEL, "%s%s", fsi->host_root_path, host_root);
-	if (!tmp_root)
-		return -ENOMEM;
-	kfree(fsi->host_root_path);
-	fsi->host_root_path = tmp_root;
 	return 0;
 }
 
@@ -1036,16 +970,33 @@ static void hostfs_fc_free(struct fs_context *fc)
 	kfree(fsi);
 }
 
+/*
+ * ASL HostFS RC1 must remain read-only.
+ */
+static int hostfs_reconfigure(struct fs_context *fc)
+{
+	if ((fc->sb_flags_mask & SB_RDONLY) &&
+	    !(fc->sb_flags & SB_RDONLY))
+		return -EROFS;
+
+	return 0;
+}
+
 static const struct fs_context_operations hostfs_context_ops = {
 	.parse_monolithic = hostfs_parse_monolithic,
 	.parse_param	= hostfs_parse_param,
 	.get_tree	= hostfs_fc_get_tree,
+	.reconfigure = hostfs_reconfigure,
 	.free		= hostfs_fc_free,
 };
 
 static int hostfs_init_fs_context(struct fs_context *fc)
 {
 	struct hostfs_fs_info *fsi;
+
+	if (!root_ino || root_ino[0] != '/' ||
+	    root_ino[1] == 0)
+		return -EPERM;
 
 	fsi = kzalloc_obj(*fsi);
 	if (!fsi)
@@ -1063,8 +1014,16 @@ static int hostfs_init_fs_context(struct fs_context *fc)
 
 static void hostfs_kill_sb(struct super_block *s)
 {
+	struct hostfs_fs_info *fsi = s->s_fs_info;
+
 	kill_anon_super(s);
-	kfree(s->s_fs_info);
+
+	if (fsi) {
+		kfree(fsi->host_root_path);
+		kfree(fsi);
+	}
+
+	s->s_fs_info = NULL;
 }
 
 static struct file_system_type hostfs_type = {
@@ -1078,16 +1037,39 @@ MODULE_ALIAS_FS("hostfs");
 
 static int __init init_hostfs(void)
 {
+	int err;
+
+	if (!root_ino || root_ino[0] != '/' ||
+	    root_ino[1] == 0)
+		return -EPERM;
+
+	if (append)
+		return -EINVAL;
+
+	err = hostfs_init_export(root_ino);
+	if (err)
+		return err;
+
 	hostfs_inode_cache = KMEM_CACHE(hostfs_inode_info, 0);
-	if (!hostfs_inode_cache)
+	if (!hostfs_inode_cache) {
+		hostfs_close_export();
 		return -ENOMEM;
-	return register_filesystem(&hostfs_type);
+	}
+
+	err = register_filesystem(&hostfs_type);
+	if (err) {
+		kmem_cache_destroy(hostfs_inode_cache);
+		hostfs_close_export();
+	}
+
+	return err;
 }
 
 static void __exit exit_hostfs(void)
 {
 	unregister_filesystem(&hostfs_type);
 	kmem_cache_destroy(hostfs_inode_cache);
+	hostfs_close_export();
 }
 
 module_init(init_hostfs)
