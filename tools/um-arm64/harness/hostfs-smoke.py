@@ -18,6 +18,7 @@ from typing import NamedTuple, Optional
 HARN = Path(__file__).resolve().parent
 MARKER = b"UML_SMP_SMOKE_OK cpus="
 MARKER_LINE = re.compile(rb"(?m)^" + MARKER + rb"(\d+)\r?\n")
+HOSTFS_MARKER_LINE = re.compile(rb"(?m)^ASL_HOSTFS_SMOKE_OK\r?\n")
 MCONSOLE_HALT = struct.pack("=III", 0xcafebabe, 2, 4) + b"halt"
 MCONSOLE_HALT_OK = struct.pack("=III", 0, 0, 1) + b"\0"
 
@@ -80,7 +81,7 @@ def boot(kernel, stub, initrd, work, ncpus, mode, *, timeout: float = 30) -> Boo
                     log.extend(chunk)
                     if (not halt_sent and error is None
                             and MARKER_LINE.search(log)
-                            and b"ASL_HOSTFS_SMOKE_OK\n" in log):
+                            and HOSTFS_MARKER_LINE.search(log)):
                         try:
                             # This socket belongs to this boot's private HOME only.
                             mconsole.setblocking(False)
