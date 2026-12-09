@@ -67,8 +67,7 @@ static int __init hostfs_args(char *options, int *add)
 	    strchr(options, ',')) {
 		invalid = true;
 		root_ino = "";
-		printk(KERN_WARNING
-		       "ASL HostFS: invalid export configuration\n");
+		printf("ASL HostFS: invalid export configuration\n");
 		return 0;
 	}
 
@@ -254,7 +253,10 @@ static int hostfs_open(struct inode *ino, struct file *file)
 	int err;
 	int r, w, fd;
 
-	mode = file->f_mode & (FMODE_READ | FMODE_WRITE);
+	if (file->f_mode & FMODE_WRITE)
+                return -EROFS;
+
+        mode = file->f_mode & (FMODE_READ | FMODE_WRITE);
 	if ((mode & HOSTFS_I(ino)->mode) == mode)
 		return 0;
 
