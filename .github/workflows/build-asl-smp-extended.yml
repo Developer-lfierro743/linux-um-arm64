@@ -2,6 +2,13 @@ name: build-asl-smp-extended
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - asl-smp-rc2-debug
+    paths:
+      - '.github/workflows/build-asl-smp-extended.yml'
+      - 'tools/um-arm64/config/asl-features.config'
+      - 'tools/um-arm64/config/asl-virtio.config'
 
 permissions:
   contents: read
