@@ -194,10 +194,11 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
 {
 	struct mm_context *mm_context;
 	pid_t pid;
+	int status;
 
 	guard(spinlock)(&mm_list_lock);
 
-	while ((pid = os_reap_child()) > 0) {
+	while ((pid = os_reap_child(&status)) > 0) {
 		/*
 		 * Most reaped children are stubs destroy_context() killed and
 		 * handed over rather than waited for. Release those first; the
@@ -215,7 +216,8 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
 		list_for_each_entry(mm_context, &mm_list, list) {
 			if (mm_context->id.pid == pid) {
 				struct stub_data *stub_data;
-				printk("Unexpectedly lost MM child! Affected tasks will segfault.");
+				printk(KERN_ERR "ASL_MM_CHILD_LOST: pid=%d status=0x%x cpu=%u\n",
+				       pid, status, raw_smp_processor_id());
 
 				/* Marks the MM as dead */
 				mm_context->id.pid = -1;

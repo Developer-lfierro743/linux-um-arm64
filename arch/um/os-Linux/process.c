@@ -67,12 +67,9 @@ void os_kill_ptraced_process(int pid, int reap_child)
 	unblock_signals();
 }
 
-pid_t os_reap_child(void)
+pid_t os_reap_child(int *status)
 {
-	int status;
-
-	/* Try to reap a child */
-	return waitpid(-1, &status, WNOHANG);
+        return waitpid(-1, status, WNOHANG);
 }
 
 /* Don't use the glibc version, which caches the result in TLS. It misses some
