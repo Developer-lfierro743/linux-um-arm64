@@ -77,7 +77,7 @@ jobs:
           CONFIG
           cat > config/smp-release-ci.config <<'CONFIG'
           CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
-          CONFIG_LOCALVERSION="-asl-smp-rc1"
+          CONFIG_LOCALVERSION="-asl-smp-rc2-debug"
           # CONFIG_LOCALVERSION_AUTO is not set
           CONFIG_KALLSYMS=y
           CONFIG_MAGIC_SYSRQ=y
@@ -151,7 +151,7 @@ jobs:
           done
           cp "$O/.config" "$ART/um-arm64-smp.config"
           git rev-parse HEAD > "$ART/GIT_COMMIT"
-          printf "%s\n" "ASL ARM64 SMP RC1" "Android NDK r29" "Maximum virtual CPUs: 16" "Page size: 16 KiB" "Build status: release candidate" > "$ART/BUILD_INFO"
+          printf "%s\n" "ASL ARM64 SMP RC2 Debug" "Android NDK r29" "Maximum virtual CPUs: 16" "Page size: 16 KiB" "Build status: release candidate" > "$ART/BUILD_INFO"
           cd "$ART"
           file linux-bionic stub_exe_bionic
           sha256sum linux-bionic stub_exe_bionic um-arm64-smp.config GIT_COMMIT BUILD_INFO > SHA256SUMS
@@ -176,7 +176,7 @@ jobs:
           retention-days: 30
       - name: Set bundle name
         id: bundle-name
-        run: echo "name=um-arm64-smp-release-rc1-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+        run: echo "name=um-arm64-smp-release-rc2-debug-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - name: Upload SMP release candidate kernel
         id: bundle
         uses: actions/upload-artifact@v5
