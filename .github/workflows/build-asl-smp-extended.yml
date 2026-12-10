@@ -1,0 +1,268 @@
+name: build-asl-smp-extended
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: asl-smp-extended-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ASL SMP extended kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      artifact-id: ${{ steps.bundle.outputs.artifact-id }}
+      artifact-name: ${{ steps.bundle-name.outputs.name }}
+    env:
+      O: ${{ github.workspace }}/build/smp-release
+      ART: ${{ github.workspace }}/build/artifacts
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Set up Android NDK r29
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+      - name: Verify raw timer syscall patch
+        run: |
+          set -euo pipefail
+          timer_file=arch/um/os-Linux/time.c
+          test -f "$timer_file"
+          grep -Eq 'syscall[[:space:]]*\([[:space:]]*SYS_timer_create' "$timer_file"
+          grep -Eq 'syscall[[:space:]]*\([[:space:]]*SYS_timer_settime' "$timer_file"
+      - name: Generate ASL and release fragments
+        working-directory: tools/um-arm64
+        run: |
+          set -euo pipefail
+          test -f config/docker.config
+          cat > config/asl-ci.config <<'CONFIG'
+          CONFIG_HOSTFS=y
+          CONFIG_IKCONFIG=y
+          CONFIG_IKCONFIG_PROC=y
+          CONFIG_CGROUPS=y
+          CONFIG_MEMCG=y
+          CONFIG_CGROUP_PIDS=y
+          CONFIG_CPUSETS=y
+          CONFIG_CGROUP_SCHED=y
+          CONFIG_BLK_CGROUP=y
+          CONFIG_NAMESPACES=y
+          CONFIG_USER_NS=y
+          CONFIG_PID_NS=y
+          CONFIG_NET_NS=y
+          CONFIG_IPC_NS=y
+          CONFIG_UTS_NS=y
+          CONFIG_OVERLAY_FS=y
+          CONFIG_EXT4_FS=y
+          CONFIG_VETH=y
+          CONFIG_BRIDGE=y
+          CONFIG_INET=y
+          CONFIG_NETFILTER=y
+          CONFIG_NETFILTER_ADVANCED=y
+          CONFIG_BRIDGE_NETFILTER=y
+          CONFIG_NETFILTER_XTABLES=y
+          CONFIG_NETFILTER_XT_MATCH_COMMENT=y
+          CONFIG_NF_TABLES=y
+          CONFIG_NFT_COMPAT=y
+          CONFIG_UML_NET_VECTOR=y
+          CONFIG_BLK_DEV_UBD=y
+          CONFIG_SECCOMP=y
+          CONFIG_SECCOMP_FILTER=y
+          CONFIG
+          cat > config/smp-release-ci.config <<'CONFIG'
+          CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
+          CONFIG_LOCALVERSION="-asl-smp-rc2-extended"
+          # CONFIG_LOCALVERSION_AUTO is not set
+          CONFIG_KALLSYMS=y
+          CONFIG_MAGIC_SYSRQ=y
+          CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1ff
+          CONFIG_RCU_CPU_STALL_TIMEOUT=21
+          CONFIG_DEBUG_INFO_NONE=y
+          # CONFIG_DEBUG_KERNEL is not set
+          # CONFIG_DEBUG_INFO is not set
+          # CONFIG_LOCKDEP is not set
+          # CONFIG_PROVE_LOCKING is not set
+          # CONFIG_DEBUG_LOCK_ALLOC is not set
+          # CONFIG_DEBUG_SPINLOCK is not set
+          # CONFIG_DEBUG_MUTEXES is not set
+          # CONFIG_DEBUG_ATOMIC_SLEEP is not set
+          # CONFIG_RCU_TRACE is not set
+          # CONFIG_PROVE_RCU is not set
+          # CONFIG_SCHED_DEBUG is not set
+          # CONFIG_SCHEDSTATS is not set
+          # CONFIG_KASAN is not set
+          # CONFIG_KCSAN is not set
+          # CONFIG_KMSAN is not set
+          # CONFIG_UBSAN is not set
+          # CONFIG_KCOV is not set
+          CONFIG
+      - name: Build bionic UML release candidate kernel
+        working-directory: tools/um-arm64
+        env:
+          EXTRA_CONFIG: config/docker.config config/asl-ci.config config/smp.config config/page16k.config config/asl-features.config config/asl-virtio.config config/smp-release-ci.config
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: bash harness/build-bionic.sh
+      - name: Verify and stage release candidate build
+        run: |
+          set -euo pipefail
+          required=(
+            SMP=y NR_CPUS=16 UML_ARM64_FORCE_SECCOMP=y
+            PAGE_SIZE_16KB=y STATIC_LINK=y MCONSOLE=y
+            SECCOMP=y SECCOMP_FILTER=y HOSTFS=y
+            IKCONFIG=y IKCONFIG_PROC=y CGROUPS=y MEMCG=y
+            CGROUP_PIDS=y CPUSETS=y CGROUP_SCHED=y BLK_CGROUP=y
+            NAMESPACES=y USER_NS=y PID_NS=y NET_NS=y IPC_NS=y UTS_NS=y
+            OVERLAY_FS=y EXT4_FS=y VETH=y BRIDGE=y INET=y
+            BRIDGE_NETFILTER=y NETFILTER=y NETFILTER_ADVANCED=y
+            NETFILTER_XTABLES=y NETFILTER_XT_MATCH_COMMENT=y
+            NF_TABLES=y NFT_COMPAT=y UML_NET_VECTOR=y BLK_DEV_UBD=y
+            CC_OPTIMIZE_FOR_PERFORMANCE=y KALLSYMS=y MAGIC_SYSRQ=y
+            PSI=y ZRAM=y ZRAM_BACKEND_LZ4=y
+            ZRAM_DEF_COMP_LZ4=y FUSE_FS=y
+            BLK_CGROUP_IOLATENCY=y BLK_CGROUP_IOPRIO=y
+            IPV6_TUNNEL=y
+            VIRTIO_UML=y VIRTIO=y VIRTIO_MENU=y
+            VIRTIO_BLK=y VIRTIO_NET=y VIRTIO_CONSOLE=y
+            VIRTIO_FS=y VSOCKETS=y VIRTIO_VSOCKETS=y
+          )
+          failed=0
+          for option in "${required[@]}"; do
+            if grep -Fxq "CONFIG_$option" "$O/.config"; then
+              echo "PASS: CONFIG_$option"
+            else
+              echo "::error::Missing CONFIG_$option"
+              failed=1
+            fi
+          done
+          forbidden=(DEBUG_KERNEL DEBUG_INFO LOCKDEP PROVE_LOCKING DEBUG_LOCK_ALLOC DEBUG_SPINLOCK DEBUG_MUTEXES DEBUG_ATOMIC_SLEEP RCU_TRACE PROVE_RCU SCHED_DEBUG SCHEDSTATS KASAN KCSAN KMSAN UBSAN KCOV)
+          for option in "${forbidden[@]}"; do
+            if grep -Eq "^CONFIG_${option}=(y|m)$" "$O/.config"; then
+              echo "::error::Debug option still enabled: CONFIG_$option"
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
+          optional=(RCU_CPU_STALL_TIMEOUT=21 MAGIC_SYSRQ_DEFAULT_ENABLE=0x1ff)
+          for option in "${optional[@]}"; do
+            if grep -Fxq "CONFIG_$option" "$O/.config"; then
+              echo "PASS: CONFIG_$option"
+            else
+              echo "::warning::Unavailable or changed CONFIG_$option"
+            fi
+          done
+          cp "$O/.config" "$ART/um-arm64-smp.config"
+          git rev-parse HEAD > "$ART/GIT_COMMIT"
+          printf "%s\n" "ASL ARM64 SMP RC2 Extended" "Android NDK r29" "Maximum virtual CPUs: 16" "Page size: 16 KiB" "Build status: release candidate" > "$ART/BUILD_INFO"
+          cd "$ART"
+          file linux-bionic stub_exe_bionic
+          sha256sum linux-bionic stub_exe_bionic um-arm64-smp.config GIT_COMMIT BUILD_INFO > SHA256SUMS
+          mkdir -p "$GITHUB_WORKSPACE/release-bundle"
+          for f in linux-bionic stub_exe_bionic um-arm64-smp.config GIT_COMMIT BUILD_INFO SHA256SUMS; do
+            test -s "$f"
+            cp "$f" "$GITHUB_WORKSPACE/release-bundle/$f"
+          done
+          (cd "$GITHUB_WORKSPACE/release-bundle" && sha256sum -c SHA256SUMS)
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: smp-extended-build-logs-${{ github.run_attempt }}
+          path: |
+            build/artifacts/build-bionic-*.log
+            build/smp-release/.config
+            tools/um-arm64/config/asl-ci.config
+            tools/um-arm64/config/smp-release-ci.config
+            tools/um-arm64/config/asl-features.config
+            tools/um-arm64/config/asl-virtio.config
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Set bundle name
+        id: bundle-name
+        run: echo "name=um-arm64-smp-extended-rc2-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - name: Upload SMP release candidate kernel
+        id: bundle
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.bundle-name.outputs.name }}
+          path: release-bundle/
+          if-no-files-found: error
+          retention-days: 30
+  smoke:
+    name: Boot and exercise ASL SMP extended kernel
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Test the smoke harness
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tools/um-arm64/harness/test_smp_smoke.py -v
+      - name: Require a build artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: test -n "$ARTIFACT_ID"
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build.outputs.artifact-name }}
+          path: downloaded-artifact
+          merge-multiple: true
+      - name: Normalize and verify downloaded artifact
+        run: |
+          set -euo pipefail
+          find downloaded-artifact -type f -print
+          mapfile -t manifests < <(find downloaded-artifact -type f -name SHA256SUMS)
+          if [[ ${#manifests[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one SHA256SUMS; found ${#manifests[@]}"
+            exit 1
+          fi
+          src=$(dirname "${manifests[0]}")
+          mkdir -p artifacts
+          for f in linux-bionic stub_exe_bionic um-arm64-smp.config GIT_COMMIT BUILD_INFO SHA256SUMS; do
+            test -s "$src/$f"
+            cp "$src/$f" "artifacts/$f"
+          done
+          (cd artifacts && sha256sum -c SHA256SUMS)
+          test "$(cat artifacts/GIT_COMMIT)" = "$GITHUB_SHA"
+      - name: Boot diskless guest
+        run: |
+          set -euo pipefail
+          (cd artifacts && sha256sum -c SHA256SUMS)
+          chmod +x artifacts/linux-bionic artifacts/stub_exe_bionic
+          test "$(cat artifacts/GIT_COMMIT)" = "$GITHUB_SHA"
+          failed=0
+          for attempt in 1 2 3; do
+            mkdir -p "smoke-logs/run-$attempt"
+            python3 tools/um-arm64/harness/smp-smoke.py artifacts --logs "smoke-logs/run-$attempt" --four-cpus || failed=1
+          done
+          test "$failed" -eq 0
+      - name: Detect kernel failures
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ ! -d smoke-logs ]]; then
+            echo "Smoke tests did not start; see earlier failed step."
+            exit 0
+          fi
+          if grep -RniE 'rcu:.*(detected stall|self-detected stall)|Kernel panic|possible circular locking|BUG:|watchdog:.*lockup|Oops:|invalid context|blocked for more than|WARNING: suspicious RCU usage|ASL_MM_CHILD_LOST|Unexpectedly lost MM child' smoke-logs; then
+            echo '::error::Kernel stability failure detected'
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 1
+          fi
+      - name: Upload console logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: um-arm64-smp-extended-boot-logs-${{ github.run_attempt }}
+          path: smoke-logs/
+          if-no-files-found: ignore
+          retention-days: 30
