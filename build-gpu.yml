@@ -1,0 +1,40 @@
+name: build-um-arm64-gpu
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      O: ${{ github.workspace }}/build/gpu
+      ART: ${{ github.workspace }}/build/artifacts
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r29
+      - name: Apply GPU patch and options
+        run: |
+          echo 'ZGlmZiAtLWdpdCBhL2FyY2gvYXJtNjQvdW0vYXNtL3Byb2Nlc3Nvci5oIGIvYXJjaC9hcm02NC91bS9hc20vcHJvY2Vzc29yLmgKaW5kZXggMmQwM2JiZWE2Li40NmZkNGU1MDcgMTAwNjQ0Ci0tLSBhL2FyY2gvYXJtNjQvdW0vYXNtL3Byb2Nlc3Nvci5oCisrKyBiL2FyY2gvYXJtNjQvdW0vYXNtL3Byb2Nlc3Nvci5oCkBAIC00MCw3ICs0MCw4IEBAIHN0YXRpYyBpbmxpbmUgdm9pZCBhcmNoX2NvcHlfdGhyZWFkKHN0cnVjdCBhcmNoX3RocmVhZCAqZnJvbSwKICNkZWZpbmUgY3VycmVudF9icCgpCQkJCQkJXAogCSh7IHVuc2lnbmVkIGxvbmcgYnA7IF9fYXNtX18oIm1vdiAlMCwgeDI5IiA6ICI9ciIgKGJwKSk7IGJwOyB9KQogCi0jZGVmaW5lIEtTVEtfRUlQKHRzaykgS1NUS19SRUcodHNrLCBIT1NUX1BDKQorLyogU2VjY29tcCByZXBvcnRzIHRoaXMgUEMgdG8gdGhlIGd1ZXN0IGluIFNJR1NZUy4gKi8KKyNkZWZpbmUgS1NUS19FSVAodHNrKSBpbnN0cnVjdGlvbl9wb2ludGVyKHRhc2tfcHRfcmVncyh0c2spKQogI2RlZmluZSBLU1RLX0VTUCh0c2spIEtTVEtfUkVHKHRzaywgSE9TVF9TUCkKICNkZWZpbmUgS1NUS19FQlAodHNrKSBLU1RLX1JFRyh0c2ssIEhPU1RfWDI5KQogCmRpZmYgLS1naXQgYS9hcmNoL3VtL29zLUxpbnV4L21lbS5jIGIvYXJjaC91bS9vcy1MaW51eC9tZW0uYwppbmRleCA3MmYzMDJmNGQuLjA5MGM3M2Y5OCAxMDA2NDQKLS0tIGEvYXJjaC91bS9vcy1MaW51eC9tZW0uYworKysgYi9hcmNoL3VtL29zLUxpbnV4L21lbS5jCkBAIC0xMyw2ICsxMyw3IEBACiAjaW5jbHVkZSA8c3lzL3N0YXQuaD4KICNpbmNsdWRlIDxzeXMvbW1hbi5oPgogI2luY2x1ZGUgPHN5cy92ZnMuaD4KKyNpbmNsdWRlIDxzeXMvc3lzY2FsbC5oPgogI2luY2x1ZGUgPGxpbnV4L21hZ2ljLmg+CiAjaW5jbHVkZSA8aW5pdC5oPgogI2luY2x1ZGUgPGtlcm5fdXRpbC5oPgpAQCAtMTg1LDYgKzE4NiwxNSBAQCBzdGF0aWMgaW50IF9faW5pdCBjcmVhdGVfdG1wX2ZpbGUodW5zaWduZWQgbG9uZyBsb25nIGxlbikKIAlpbnQgZmQsIGVycjsKIAljaGFyIHplcm87CiAKKyNpZmRlZiBfX0FORFJPSURfXworCWZkID0gc3lzY2FsbChfX05SX21lbWZkX2NyZWF0ZSwgInVidW50dXZtLXVtbC1yYW0iLCAxIC8qIE1GRF9DTE9FWEVDICovKTsKKwlpZiAoZmQgPCAwIHx8IGZ0cnVuY2F0ZShmZCwgbGVuKSA8IDApIHsKKwkJcGVycm9yKCJVTUwgZ3Vlc3QgUkFNIik7CisJCWV4aXQoMSk7CisJfQorCXJldHVybiBmZDsKKyNlbmRpZgorCiAJZmQgPSBtYWtlX3RlbXBmaWxlKFRFTVBOQU1FX1RFTVBMQVRFKTsKIAlpZiAoZmQgPCAwKQogCQlleGl0KDEpOwo=' | base64 -d | git apply
+          printf '%s\n' CONFIG_SMP=y CONFIG_UML_DMA_EMULATION=y CONFIG_UML_IOMEM_EMULATION=y CONFIG_VIRTIO_UML=y CONFIG_DRM=y CONFIG_DRM_VIRTIO_GPU=y CONFIG_DRM_VIRTIO_GPU_KMS=y CONFIG_HOSTFS=y CONFIG_UML_NET_VECTOR=y > tools/um-arm64/config/gpu.config
+      - name: Build
+        working-directory: tools/um-arm64
+        env:
+          EXTRA_CONFIG: config/docker.config config/smp.config config/page16k.config config/gpu.config
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: bash harness/build-bionic.sh
+      - name: Check GPU options
+        run: |
+          grep -x CONFIG_VIRTIO_UML=y "$O/.config"
+          grep -x CONFIG_DRM_VIRTIO_GPU=y "$O/.config"
+          cp "$O/.config" "$ART/gpu-kernel.config"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: um-arm64-gpu
+          path: build/artifacts/
